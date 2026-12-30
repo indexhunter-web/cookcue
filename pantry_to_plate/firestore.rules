@@ -1,0 +1,362 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This security rules file assumes the following data structures:
+    //
+    // Collection: users
+    // Document ID: {uid} (must match authenticated request.auth.uid)
+    // Fields:
+    //   - diet: string (required, in ['veg', 'egg', 'non-veg'])
+    //   - spiceLevel: string (required, in ['mild', 'medium', 'spicy'])
+    //   - dislikes: list (required, max 100 items)
+    //   - mealTimes: map (required, exact keys: breakfast, lunch, dinner; each HH:MM string)
+    //   - leadMinutes: int (required, 15..120)
+    //   - onboardingComplete: bool (required)
+    //   - language: string (optional, 2..10 chars, e.g. 'en', 'ta', 'hi', 'te', 'ml')
+    //
+    // Collection: users/{uid}/pantry
+    // Document ID: {itemId}
+    // Fields:
+    //   - name: string (required, 1..150 chars)
+    //   - quantity: number (required, > 0 and <= 1000000)
+    //   - unit: string (required, 1..30 chars)
+    //   - expiryDate: string (required, ISO 8601 date/time string, <= 40 chars)
+    //   - addedAt: string (required, immutable on update, ISO 8601 date/time string, <= 40 chars)
+    //
+    // Collection: users/{uid}/dishes
+    // Document ID: {dishId}
+    // Fields:
+    //   - name: string (required, 1..150 chars)
+    //   - mealTypes: list (required, 1..3 items, values in ['breakfast', 'lunch', 'dinner'])
+    //   - diet: string (required, in ['veg', 'egg', 'non-veg'])
+    //   - spiceLevel: string (required, in ['mild', 'medium', 'spicy'])
+    //   - cookMinutes: int (required, 0..1440)
+    //   - ingredients: list (required, max 100 items)
+    //   - steps: list (required, max 100 items)
+    //   - prepAheadHours: int (required, 0..720)
+    //   - lastCooked: string or null (required key, null or ISO 8601 date/time string, <= 40 chars)
+    //   - timesChosen: int (required, 0..1000000)
+    //
+    // Collection: users/{uid}/shopping
+    // Document ID: {itemId}
+    // Fields:
+    //   - name: string (required, 1..150 chars)
+    //   - quantity: number (required, > 0 and <= 1000000)
+    //   - unit: string (required, 1..30 chars)
+    //   - done: bool (required)
+    //
+    // Collection: users/{uid}/history
+    // Document ID: {entryId}
+    // Fields:
+    //   - dishId: string (required, 1..128 chars)
+    //   - mealType: string (required, in ['breakfast', 'lunch', 'dinner'])
+    //   - date: string (required, ISO 8601 date/time string, <= 40 chars)
+    //   - action: string (required, in ['cooked', 'skipped', 'swapped'])
+    //
+    // Collection: users/{uid}/waste
+    // Document ID: {recordId}
+    // Fields:
+    //   - itemName: string (required, 1..150 chars)
+    //   - quantity: number (required, >= 0 and <= 1000000)
+    //   - date: string (required, ISO 8601 date/time string, <= 40 chars)
+    //   - outcome: string (required, in ['used', 'discarded'])
+    //
+    // Collection: users/{uid}/mealPlans
+    // Document ID: {dayKey}
+    // Fields:
+    //   - dayKey: string (required, 1..20 chars)
+    //   - breakfastDishId: string or null (required key, null or <= 128 chars)
+    //   - lunchDishId: string or null (required key, null or <= 128 chars)
+    //   - dinnerDishId: string or null (required key, null or <= 128 chars)
+    //   - updatedAt: string (required, ISO 8601 date/time string, <= 40 chars)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string value length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate a list type and maximum size
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    // Validate 24-hour HH:MM time string (e.g., "08:00", "20:30")
+    function isValidTimeString(timeStr) {
+      return timeStr is string &&
+        timeStr.size() == 5 &&
+        timeStr.matches("^([01]\\d|2[0-3]):[0-5]\\d$");
+    }
+
+    // Validate ISO 8601 date or date-time string format with strict length cap
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() <= 40 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})?)?$");
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidMealTimes(mealTimes) {
+      return mealTimes is map &&
+        mealTimes.keys().hasAll(['breakfast', 'lunch', 'dinner']) &&
+        mealTimes.keys().hasOnly(['breakfast', 'lunch', 'dinner']) &&
+        isValidTimeString(mealTimes.breakfast) &&
+        isValidTimeString(mealTimes.lunch) &&
+        isValidTimeString(mealTimes.dinner);
+    }
+
+    function isValidUserProfile(data) {
+      let requiredFields = [
+        'diet',
+        'spiceLevel',
+        'dislikes',
+        'mealTimes',
+        'leadMinutes',
+        'onboardingComplete'
+      ];
+      let allowedFields = [
+        'diet',
+        'spiceLevel',
+        'dislikes',
+        'mealTimes',
+        'leadMinutes',
+        'onboardingComplete',
+        'language'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        data.diet is string &&
+        data.diet in ['veg', 'egg', 'non-veg'] &&
+        data.spiceLevel is string &&
+        data.spiceLevel in ['mild', 'medium', 'spicy'] &&
+        isValidList(data.dislikes, 100) &&
+        isValidMealTimes(data.mealTimes) &&
+        data.leadMinutes is int &&
+        data.leadMinutes >= 15 &&
+        data.leadMinutes <= 120 &&
+        data.onboardingComplete is bool &&
+        (!('language' in data) || isValidString(data.language, 2, 10));
+    }
+
+    function isValidPantryItem(data) {
+      let allowedFields = [
+        'name',
+        'quantity',
+        'unit',
+        'expiryDate',
+        'addedAt'
+      ];
+      return hasRequiredFields(allowedFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidString(data.name, 1, 150) &&
+        data.quantity is number &&
+        data.quantity > 0 &&
+        data.quantity <= 1000000 &&
+        isValidString(data.unit, 1, 30) &&
+        isValidDateString(data.expiryDate) &&
+        isValidDateString(data.addedAt);
+    }
+
+    function isValidDish(data) {
+      let allowedFields = [
+        'name',
+        'mealTypes',
+        'diet',
+        'spiceLevel',
+        'cookMinutes',
+        'ingredients',
+        'steps',
+        'prepAheadHours',
+        'lastCooked',
+        'timesChosen'
+      ];
+      return hasRequiredFields(allowedFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidString(data.name, 1, 150) &&
+        data.mealTypes is list &&
+        data.mealTypes.size() >= 1 &&
+        data.mealTypes.size() <= 3 &&
+        data.mealTypes.hasOnly(['breakfast', 'lunch', 'dinner']) &&
+        data.diet is string &&
+        data.diet in ['veg', 'egg', 'non-veg'] &&
+        data.spiceLevel is string &&
+        data.spiceLevel in ['mild', 'medium', 'spicy'] &&
+        data.cookMinutes is int &&
+        data.cookMinutes >= 0 &&
+        data.cookMinutes <= 1440 &&
+        isValidList(data.ingredients, 100) &&
+        isValidList(data.steps, 100) &&
+        data.prepAheadHours is int &&
+        data.prepAheadHours >= 0 &&
+        data.prepAheadHours <= 720 &&
+        (data.lastCooked == null || isValidDateString(data.lastCooked)) &&
+        data.timesChosen is int &&
+        data.timesChosen >= 0 &&
+        data.timesChosen <= 1000000;
+    }
+
+    function isValidShoppingItem(data) {
+      let allowedFields = ['name', 'quantity', 'unit', 'done'];
+      return hasRequiredFields(allowedFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidString(data.name, 1, 150) &&
+        data.quantity is number &&
+        data.quantity > 0 &&
+        data.quantity <= 1000000 &&
+        isValidString(data.unit, 1, 30) &&
+        data.done is bool;
+    }
+
+    function isValidHistoryEntry(data) {
+      let allowedFields = ['dishId', 'mealType', 'date', 'action'];
+      return hasRequiredFields(allowedFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidString(data.dishId, 1, 128) &&
+        data.mealType is string &&
+        data.mealType in ['breakfast', 'lunch', 'dinner'] &&
+        isValidDateString(data.date) &&
+        data.action is string &&
+        data.action in ['cooked', 'skipped', 'swapped'];
+    }
+
+    function isValidNullableDishId(val) {
+      return val == null || (val is string && val.size() <= 128);
+    }
+
+    function isValidMealPlan(data) {
+      let allowedFields = [
+        'dayKey',
+        'breakfastDishId',
+        'lunchDishId',
+        'dinnerDishId',
+        'updatedAt'
+      ];
+      return hasRequiredFields(allowedFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidString(data.dayKey, 1, 20) &&
+        isValidNullableDishId(data.breakfastDishId) &&
+        isValidNullableDishId(data.lunchDishId) &&
+        isValidNullableDishId(data.dinnerDishId) &&
+        isValidDateString(data.updatedAt);
+    }
+
+    function isValidWasteRecord(data) {
+      let allowedFields = ['itemName', 'quantity', 'date', 'outcome'];
+      return hasRequiredFields(allowedFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidString(data.itemName, 1, 150) &&
+        data.quantity is number &&
+        data.quantity >= 0 &&
+        data.quantity <= 1000000 &&
+        isValidDateString(data.date) &&
+        data.outcome is string &&
+        data.outcome in ['used', 'discarded'];
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{uid} {
+      // User profile: owner-only read/delete, strict schema on create and update (supports merge)
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidUserProfile(request.resource.data);
+      allow update: if isOwner(uid) && isValidUserProfile(request.resource.data);
+      allow delete: if isOwner(uid);
+
+      // Pantry items: owner-only, strict schema, addedAt immutable on update
+      match /pantry/{id} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidPantryItem(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidPantryItem(request.resource.data) &&
+          areImmutableFieldsUnchanged(['addedAt']);
+        allow delete: if isOwner(uid);
+      }
+
+      // Dishes: owner-only, strict schema on create and update
+      match /dishes/{id} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidDish(request.resource.data);
+        allow update: if isOwner(uid) && isValidDish(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      // Shopping list: owner-only, strict schema on create and update
+      match /shopping/{id} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidShoppingItem(request.resource.data);
+        allow update: if isOwner(uid) && isValidShoppingItem(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      // Meal history: owner-only, strict schema on create and update
+      match /history/{id} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidHistoryEntry(request.resource.data);
+        allow update: if isOwner(uid) && isValidHistoryEntry(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      // Waste records: owner-only, strict schema on create and update
+      match /waste/{id} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidWasteRecord(request.resource.data);
+        allow update: if isOwner(uid) && isValidWasteRecord(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      // Daily meal plans: owner-only CRUD, strict schema on create and update
+      match /mealPlans/{dayKey} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidMealPlan(request.resource.data);
+        allow update: if isOwner(uid) && isValidMealPlan(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

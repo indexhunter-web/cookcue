@@ -1,0 +1,11 @@
+﻿.env
+backend/.env
+backend/cache/
+backend/node_modules/
+pantry_to_plate/build/
+pantry_to_plate/.dart_tool/
+pantry_to_plate/.idea/
+pantry_to_plate/*.iml
+pantry_to_plate/.flutter-plugins-dependencies
+*.log
+.DS_Store

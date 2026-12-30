@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: cookcue-backend
+    runtime: node
+    plan: free
+    buildCommand: ""
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        value: cookcue-4dfbd
+      - key: REQUIRE_FIREBASE_AUTH
+        value: "true"

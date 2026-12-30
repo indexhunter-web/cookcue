@@ -1,0 +1,13 @@
+{
+  "name": "cookcue-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Backend AI proxy for Cookcue keeping API keys strictly server-side",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
